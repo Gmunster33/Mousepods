@@ -152,6 +152,7 @@ DEFAULTS = {
                   "yaw_autocenter_s": 0.0, "lean_experimental": False, "source": "quaternion",
                   "dropout_center_s": 0.75},
     # --- manette virtuelle « tête » (sim_joystick.py) : mêmes angles que la sortie OpenTrack
+    "recenter_button": {"vendor": "", "product": "", "code": 0},   # HOTAS button that recenters (recenter_button.py)
     "sim_joystick": {"enabled": False, "full_yaw_deg": 180.0, "full_pitch_deg": 90.0, "full_roll_deg": 180.0,
                      "full_cm": 100.0, "curve_yaw": 1.0, "curve_pitch": 1.0, "curve_roll": 1.0,
                      "deadzone_deg": 0.0},
@@ -1927,6 +1928,10 @@ def run(cfg, cfg_path, diag=False, web_port=8737, opentrack=False, joystick=Fals
         ctl.headsets.start()
     except Exception as e:  # noqa: BLE001
         log.warning("Head-tracker headsets unavailable: %s", e)
+    if not WINDOWS:
+        import recenter_button
+        if recenter_button.parse(cfg.get("recenter_button")):
+            recenter_button.RecenterButton(cfg["recenter_button"], lambda: send_command("recenter")).start()
     ctl.opentrack_forced = opentrack
     ctl.joystick_forced = joystick or head_only
     ctl.sync_opentrack()

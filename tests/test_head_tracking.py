@@ -17,6 +17,35 @@ import opentrack_out as ot  # noqa: E402
 import sim_joystick as sj  # noqa: E402
 
 
+class RecenterButtonTest(unittest.TestCase):
+    def test_only_the_chosen_press_recenters(self):
+        import recenter_button as rb
+        from types import SimpleNamespace as Ev
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        self.addCleanup(os.close, w)
+        os.write(w, b"x")
+        hits, t = [], None
+
+        class Dev:
+            def fileno(self):
+                return r
+
+            def read(self):
+                os.read(r, 1)
+                t.stop()
+                return [Ev(type=1, code=719, value=v) for v in (1, 2, 0)] + [Ev(type=1, code=700, value=1),
+                                                                            Ev(type=3, code=719, value=1)]
+        t = rb.RecenterButton({"vendor": "0738", "product": "a221", "code": 719}, lambda: hits.append(1))
+        t.listen(Dev())
+        self.assertEqual(hits, [1])
+
+    def test_unset_or_bad_config_is_off(self):
+        import recenter_button as rb
+        for bad in (None, {}, {"vendor": "", "product": "", "code": 0}, {"vendor": "zz", "product": "1", "code": 1}):
+            self.assertIsNone(rb.parse(bad))
+
+
 class Joy:
     name, writes = "fake", 0
 
