@@ -37,6 +37,12 @@
 
 ---
 
+> **This is a modified version of [starman-tech/mousepods](https://github.com/starman-tech/mousepods)**, set up for
+> head tracking in native Linux games. Changes: AirPods Pro (1st gen) support, a `--head-tracking` mode without mouse
+> control, joystick response curves and dead zone, easing back to centre when data drops out, recentering from a
+> joystick button, hardening of the local control page, and an [Omarchy bar control](contrib/omarchy/README.md).
+> It also includes DynoW's SensorDataWX fallback (upstream pull request #30).
+
 ## Quick start
 
 ```bash

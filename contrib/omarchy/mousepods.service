@@ -1,0 +1,13 @@
+[Unit]
+Description=MousePods AirPods head tracking (virtual joystick only)
+
+[Service]
+WorkingDirectory=%h/mousepods
+ExecStart=%h/mousepods/.venv/bin/python %h/mousepods/airpods_mouse_controller.py --head-tracking
+# SIGINT lets it stop the sensors and remove the joystick cleanly
+KillSignal=SIGINT
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+UMask=0077

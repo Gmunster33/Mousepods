@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "gmunster33.head-tracking",
+  "name": "Head Tracking",
+  "version": "1.0.0",
+  "author": "Gmunster33",
+  "description": "Controls AirPods head tracking (MousePods)",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": { "displayName": "Head Tracking", "description": "Controls AirPods head tracking (MousePods)", "category": "Tools", "allowMultiple": false, "defaultSection": "right" }
+}
