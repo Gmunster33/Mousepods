@@ -1890,6 +1890,14 @@ def open_ctrl_socket():
     return s
 
 
+def needs_channel_reopen(aap, now, last_data, last_recovery):
+    """AirPods Pro 1 (0x200E) can ignore every request on the first channel after pairing, then announce
+    their RemoteHID sensors on the next one. True when a new channel should be opened (audio is a
+    separate link and is not touched). AirPods 3 have their own, full Bluetooth, recovery."""
+    return (aap.pid != "2013" and not aap.rhid_devs and aap.place in ("ear", "out")
+            and now - last_data > 10 and now - last_recovery > 30)
+
+
 def run(cfg, cfg_path, diag=False, web_port=8737, opentrack=False, joystick=False, head_only=False):
     ctrl = open_ctrl_socket()
     if WINDOWS:
@@ -2020,6 +2028,10 @@ def run(cfg, cfg_path, diag=False, web_port=8737, opentrack=False, joystick=Fals
                         log.info("Pas de données de mouvement — relance du flux")
                         aap.start_tracking(retry=True)
                         ctl.last_start_sent = now
+                    if needs_channel_reopen(aap, now, max(ctl.last_ht, connected_at), last_recovery[0]):
+                        last_recovery[0] = now
+                        log.warning("No sensors announced: reopening the AirPods channel")
+                        raise OSError("sensors not announced")      # audio keeps playing
                     # AirPods bloqués (plus d'annonce des capteurs alors qu'ils sont sortis du boîtier) :
                     # seule une reconnexion Bluetooth complète les débloque.
                     if (aap.place in ("ear", "out") and not aap.rhid_devs and aap.pid == "2013"

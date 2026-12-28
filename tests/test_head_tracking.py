@@ -106,6 +106,17 @@ class Packets(unittest.TestCase):
         self.assertEqual(seen[0][1:], (True, True, "NullPointer"))
         self.assertNotIn(m.PKT_STEM_EVENTS_ON, [c.args[0] for c in send.call_args_list])
 
+    def test_silent_first_channel_is_reopened(self):
+        aap = m.AAPClient("00:00:00:00:00:00")
+        aap.pid, aap.place = "200e", "ear"
+        self.assertTrue(m.needs_channel_reopen(aap, 100.0, 89.0, -1e9))
+        self.assertFalse(m.needs_channel_reopen(aap, 100.0, 95.0, -1e9))       # data was recent
+        self.assertFalse(m.needs_channel_reopen(aap, 100.0, 80.0, 75.0))       # just tried
+        aap.place = "case"
+        self.assertFalse(m.needs_channel_reopen(aap, 100.0, 80.0, -1e9))
+        aap.place, aap.rhid_devs = "ear", {"devmotion6": 7}
+        self.assertFalse(m.needs_channel_reopen(aap, 100.0, 80.0, -1e9))
+
     def test_head_only_ignores_mouse_commands(self):
         ctl = m.Controller(m.load_config("/nonexistent.json"), mock.Mock())
         ctl.head_only, ctl.cfg["notifications"], ctl.paused = True, False, False
