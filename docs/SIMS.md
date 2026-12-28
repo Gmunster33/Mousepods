@@ -198,3 +198,11 @@ TrackIR / FreeTrack or fine curves.
 * At least one bud must be worn (AirPods 3 sensors are off in the case).
 * The game support listed above comes from public reports, not from tests with AirPods; only the packet
   format, the joystick device and the angle maths are covered by the automated tests.
+
+## Head tracking only
+
+`airpods_mouse_controller.py --head-tracking` creates the virtual joystick and nothing else: no mouse device, no
+clicks, and stem presses keep their normal role (play / pause). When head data stops for `opentrack.dropout_center_s`
+(0.75 s by default, 0 = hold the last pose) every output eases back to the centre, and returns to the head when data
+does. The joystick also takes `curve_yaw`, `curve_pitch`, `curve_roll` (1 = linear, up to 3 = calm centre) and
+`deadzone_deg` in the `sim_joystick` section.

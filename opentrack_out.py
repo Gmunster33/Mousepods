@@ -64,6 +64,7 @@ DEFAULTS = {
     "drift_tau_s": 2.0,
     "yaw_autocenter_s": 0.0,
     "lean_experimental": False,
+    "dropout_center_s": 0.75,         # no head data this long: ease back to centre (0 = hold the last pose)
     "source": "quaternion",           # "quaternion" (fusion des AirPods) | "gyro" (intégration)
 }
 BOOL_KEYS = ("enabled", "invert_yaw", "invert_pitch", "invert_roll", "pause_mouse_when_opentrack",
@@ -71,7 +72,8 @@ BOOL_KEYS = ("enabled", "invert_yaw", "invert_pitch", "invert_roll", "pause_mous
 SOURCES = ("quaternion", "gyro")
 FLOAT_KEYS = {"rate_hz": (10, 500), "scale_yaw": (0.0, 10.0), "scale_pitch": (0.0, 10.0),
               "scale_roll": (0.0, 10.0), "smoothing": (0.0, 1.0), "drift_tau_s": (0.2, 60.0),
-              "yaw_autocenter_s": (0.0, 600.0)}
+              "yaw_autocenter_s": (0.0, 600.0), "dropout_center_s": (0.0, 30.0)}
+FADE_OUT_S, FADE_IN_S = 0.6, 0.3      # dropout: time to the centre, and back to the head once data returns
 
 
 def encode_pose(x, y, z, yaw, pitch, roll):
@@ -439,6 +441,8 @@ class OpenTrackOutput:
         self.lock = threading.Lock()
         self.pose = (0.0,) * 6
         self.last_feed = 0.0
+        self.gain = 1.0              # 1 = follows the head, 0 = centred (data lost)
+        self._gain_t = None
         self._run = False
         self._thread = None
 
@@ -503,11 +507,23 @@ class OpenTrackOutput:
             self.tracker.recenter()
             self.pose = (0.0,) * 6
 
+    def _update_gain(self, now):
+        """Eases to the centre when head data stops, and back when it returns (lock held)."""
+        dt = 0.0 if self._gain_t is None else min(max(now - self._gain_t, 0.0), 0.1)
+        self._gain_t = now
+        limit = float(self.cfg.get("dropout_center_s", 0.0))
+        lost = limit > 0 and self.last_feed > 0 and now - self.last_feed > limit
+        self.gain = max(0.0, self.gain - dt / FADE_OUT_S) if lost else min(1.0, self.gain + dt / FADE_IN_S)
+        return self.gain * self.gain * (3.0 - 2.0 * self.gain)
+
     def tick(self, now=None):
         now = time.monotonic() if now is None else now
         with self.lock:
             pose, js, udp, bridge = self.pose, self.joystick, self.udp, self.game_bridge
             head_pose = (0.0, 0.0, 0.0) + tuple(self.tracker.head)
+            k = self._update_gain(now)
+        if k < 1.0:
+            pose, head_pose = tuple(v * k for v in pose), tuple(v * k for v in head_pose)
         if not self.sender.due(now):
             return False
         if bridge is not None:

@@ -18,9 +18,10 @@ import math
 AXIS_MAX = 65535
 CENTER = 32767
 DEFAULTS = {"enabled": False, "full_yaw_deg": 180.0, "full_pitch_deg": 90.0, "full_roll_deg": 180.0,
-            "full_cm": 100.0}
+            "full_cm": 100.0, "curve_yaw": 1.0, "curve_pitch": 1.0, "curve_roll": 1.0, "deadzone_deg": 0.0}
 FLOAT_KEYS = {"full_yaw_deg": (5.0, 180.0), "full_pitch_deg": (5.0, 180.0), "full_roll_deg": (5.0, 180.0),
-              "full_cm": (1.0, 200.0)}
+              "full_cm": (1.0, 200.0), "curve_yaw": (1.0, 3.0), "curve_pitch": (1.0, 3.0),
+              "curve_roll": (1.0, 3.0), "deadzone_deg": (0.0, 15.0)}
 NAME = "MousePods head tracker"
 
 
@@ -31,10 +32,21 @@ def axis_value(v, full):
     return int(round(min(max(CENTER + v / float(full) * CENTER, 0), AXIS_MAX)))
 
 
+def shape(deg, full, curve=1.0, deadzone=0.0):
+    """Response curve: calm around the centre (curve > 1, dead zone), still `full` at `full`."""
+    full, dz = float(full), min(max(float(deadzone), 0.0), float(full) * 0.9)
+    if not math.isfinite(deg) or abs(deg) <= dz:
+        return 0.0 if math.isfinite(deg) else deg
+    n = min((abs(deg) - dz) / (full - dz), 1.0)
+    return math.copysign(full * n ** float(curve), deg)
+
+
 def pose_to_axes(pose, cfg):
     """pose (x, y, z, lacet, tangage, roulis) -> {code: valeur} pour ABS_X..ABS_RZ (noms en clé)."""
     c = {**DEFAULTS, **(cfg or {})}
     x, y, z, yaw, pitch, roll = pose
+    yaw, pitch, roll = (shape(v, c[f"full_{n}_deg"], c[f"curve_{n}"], c["deadzone_deg"])
+                        for v, n in ((yaw, "yaw"), (pitch, "pitch"), (roll, "roll")))
     return {"ABS_X": axis_value(x, c["full_cm"]), "ABS_Y": axis_value(y, c["full_cm"]),
             "ABS_Z": axis_value(z, c["full_cm"]), "ABS_RX": axis_value(yaw, c["full_yaw_deg"]),
             "ABS_RY": axis_value(pitch, c["full_pitch_deg"]), "ABS_RZ": axis_value(roll, c["full_roll_deg"])}

@@ -57,9 +57,6 @@ UI_FILE = os.path.join(HERE, "ui", "index.html")
 CALIBRATE_FILE = os.path.join(HERE, "ui", "calibrate.html")
 DEMO_FILE = os.path.join(HERE, "ui", "cockpit.html")          # /demo : cockpit réaliste (WebGL)
 DEMO_SIMPLE_FILE = os.path.join(HERE, "ui", "demo.html")      # /demo/simple : rendu canvas léger
-# The website's cockpit demo may read the head pose and recenter, nothing else (CORS, Chrome's local network access)
-SITE_ORIGINS = ("https://starman-tech.github.io",)
-SITE_PATHS = ("/api/pose", "/api/i18n", "/api/cmd")
 VR_FILE = os.path.join(HERE, "ui", "vr.html")                 # /vr : vidéos 360° / VR, la vue suit la tête
 VENDOR = {"three.module.min.js": "text/javascript", "Sky.js": "text/javascript",
           "LICENSE-three.txt": "text/plain; charset=utf-8"}   # ui/vendor, liste fermée
@@ -765,6 +762,24 @@ class WebUI:
             return None
         return [round(float(v), 1) for v in pose[3:6]]
 
+    def panel_state(self):
+        """What a bar widget needs, without the packet log and serial numbers of state()."""
+        import opentrack_out
+        ctl, aap, now = self.ctl, self.aap, time.monotonic()
+        ot = opentrack_out.api_state(ctl)
+        times = [t for t in list(ctl.sample_times)[-400:] if t > now - 2.0]
+        key = ctl.profile_key()
+        return {"connected": bool(aap and aap.sock), "live": bool(times) and now - times[-1] < 0.5,
+                "rate": round(len(times) / 2.0), "status": str(self.status),
+                "model": model_name(aap.pid) if aap and aap.sock else None,
+                "battery": [{"part": b["part"], "level": b["level"]} for b in self.dev.battery
+                            if 0 <= b["level"] <= 100 and b["state"] != "disconnected"],
+                "calibrated": key in ctl.cfg.get("profiles", {}), "pose": (ot.get("pose") or [0.0] * 6)[3:6],
+                "joystick": {"active": "joystick" in (ot.get("outputs") or []),
+                             "error": (ot.get("joystick") or {}).get("error")},
+                "opentrack": {k: ot["config"][k] for k in ("smoothing", "invert_yaw", "invert_pitch", "invert_roll")},
+                "sim": {k: v for k, v in ot["joystick_config"].items() if k != "enabled"}}
+
     def _gest_summary(self):
         g = getattr(self.ctl, "gestures", None)
         if g is None:
@@ -830,7 +845,6 @@ class WebUI:
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
-                self._cors()
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -846,28 +860,12 @@ class WebUI:
                 self.end_headers()
                 self.wfile.write(data)
 
-            def _site_origin(self):
-                origin = self.headers.get("Origin")
-                return origin if origin in SITE_ORIGINS and self.path.split("?")[0] in SITE_PATHS else None
-
-            def _cors(self):
-                origin = self._site_origin()
-                if origin:
-                    self.send_header("Access-Control-Allow-Origin", origin)
-                    self.send_header("Vary", "Origin")
-
-            def do_OPTIONS(self):                           # preflight from the website (CORS + local network access)
-                origin = self._site_origin()
-                if not self._local_host() or not origin:
-                    self.send_response(403); self.end_headers(); return
-                self.send_response(204)
-                self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Access-Control-Allow-Methods", "GET, POST")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type")
-                self.send_header("Access-Control-Allow-Private-Network", "true")
-                self.send_header("Access-Control-Max-Age", "600")
-                self.send_header("Vary", "Origin")
-                self.end_headers()
+            def end_headers(self):
+                # no other site may frame this page (clickjacking); /calibrate is framed by our own
+                self.send_header("X-Frame-Options", "SAMEORIGIN")
+                self.send_header("Content-Security-Policy", "frame-ancestors 'self'")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                super().end_headers()
 
             def _local_host(self):
                 """DNS-rebinding guard: only answer requests addressed to our own host name."""
@@ -914,6 +912,8 @@ class WebUI:
                                 "source": st.get("source_used"), "connected": bool(aap and aap.sock),
                                 "rec": bool(getattr(ui, "demo_rec", False)),
                                 "video": getattr(ui, "demo_last_video", None)})
+                elif self.path == "/api/panel":                # desktop bar widget: a small read-only summary
+                    self._json(ui.panel_state())
                 elif self.path == "/api/ping":
                     self._json({"ok": True, "instance": ui.instance_token})
                 elif self.path == "/api/i18n":
@@ -978,12 +978,6 @@ class WebUI:
                     self._json({"error": tr("srv.error.not_found")}, 404)
 
             def do_POST(self):
-                origin = self.headers.get("Origin") or ""
-                limited = origin in SITE_ORIGINS or origin.startswith(("chrome-extension://", "moz-extension://"))
-                if origin and not limited and not origin.startswith(("http://127.0.0.1", "http://localhost")):
-                    return self._json({"error": tr("srv.error.forbidden")}, 403)
-                if limited and self.path.split("?")[0] not in SITE_PATHS:   # website, browser extension: pose + recenter only
-                    return self._json({"error": tr("srv.error.forbidden")}, 403)
                 if not self._local_host():
                     return self._json({"error": tr("srv.error.forbidden")}, 403)
                 # CSRF guard: any web page can POST to 127.0.0.1. Only JSON bodies (cross-site JSON
@@ -1022,8 +1016,6 @@ class WebUI:
                         ui.demo_last_video = None
                     return self._json({"ok": True, "record": ui.demo_rec})
                 if self.path == "/api/cmd":
-                    if limited and body.get("cmd") != "recenter":
-                        return self._json({"error": tr("srv.error.forbidden")}, 403)   # the website may only recenter
                     ui.q.put(("cmd", str(body.get("cmd", ""))))
                 elif self.path == "/api/config":
                     if "ui_lang" in body and body["ui_lang"] not in i18n.SETTINGS:
@@ -1053,7 +1045,7 @@ class WebUI:
                     ui.q.put(("reconnect",))
                 elif self.path == "/api/record":
                     secs = float(body.get("seconds", 10))
-                    path = os.path.join(paths.captures_dir(), os.path.basename(str(body.get("name", f"record_{int(time.time())}"))) + ".json")
+                    path = os.path.join(paths.captures_dir(private=True), os.path.basename(str(body.get("name", f"record_{int(time.time())}"))) + ".json")
                     now = time.monotonic()
                     ui.rec = {"t0": now, "until": now + secs, "path": path, "rows": []}
                     return self._json({"ok": True, "path": path})

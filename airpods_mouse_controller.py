@@ -149,10 +149,12 @@ DEFAULTS = {
                   "invert_yaw": False, "invert_pitch": False, "invert_roll": False,
                   "scale_yaw": 1.0, "scale_pitch": 1.0, "scale_roll": 1.0, "smoothing": 0.2,
                   "pause_mouse_when_opentrack": True, "drift_correction": True, "drift_tau_s": 2.0,
-                  "yaw_autocenter_s": 0.0, "lean_experimental": False, "source": "quaternion"},
+                  "yaw_autocenter_s": 0.0, "lean_experimental": False, "source": "quaternion",
+                  "dropout_center_s": 0.75},
     # --- manette virtuelle « tête » (sim_joystick.py) : mêmes angles que la sortie OpenTrack
     "sim_joystick": {"enabled": False, "full_yaw_deg": 180.0, "full_pitch_deg": 90.0, "full_roll_deg": 180.0,
-                     "full_cm": 100.0},
+                     "full_cm": 100.0, "curve_yaw": 1.0, "curve_pitch": 1.0, "curve_roll": 1.0,
+                     "deadzone_deg": 0.0},
     "profiles": {},
 }
 TUNABLE_SECTIONS = ("souris", "pointeur", "glisse", "bias", "stem", "roll_click", "dwell_click", "scroll")
@@ -404,7 +406,7 @@ def motion_blocks(pkt):
                         svc = v2
                     elif f2 == 3:
                         blk = v2
-                if blk is not None and len(blk) >= 50 and svc in (SVC_ACTIVITY, SVC_DEVMOTION6, 15):
+                if isinstance(blk, (bytes, bytearray)) and len(blk) >= 50 and svc in (SVC_ACTIVITY, SVC_DEVMOTION6, 15):
                     out.append(blk)
     except ValueError:
         pass
@@ -1196,6 +1198,7 @@ class Controller:
         self.opentrack_forced = False  # --opentrack : activé pour la session
         self.demo_until = 0.0        # page /demo ouverte : pose calculée sans sortie (voir command("demo"))
         self.joystick_forced = False   # --sim-joystick : activé pour la session
+        self.head_only = False         # --head-tracking: no mouse, no clicks, stem left to the AirPods
 
     def _make_filters(self):
         s = min(max(float(self.cfg["smoothing"]), 0.0), 1.0)
@@ -1274,6 +1277,9 @@ class Controller:
     # ---- commandes
     def command(self, cmd):
         cmd = cmd.strip().lower()
+        if self.head_only and cmd not in ("recenter", "demo", "reload", "quit", "none", ""):
+            log.info("Head tracking only: %s ignored", cmd)
+            return
         if cmd == "recenter":
             self.recenter()
         elif cmd == "demo":                # la page /demo est ouverte : garder la pose de tête calculée
@@ -1884,7 +1890,7 @@ def open_ctrl_socket():
     return s
 
 
-def run(cfg, cfg_path, diag=False, web_port=8737, opentrack=False, joystick=False):
+def run(cfg, cfg_path, diag=False, web_port=8737, opentrack=False, joystick=False, head_only=False):
     ctrl = open_ctrl_socket()
     if WINDOWS:
         import aap_windows
@@ -1892,8 +1898,9 @@ def run(cfg, cfg_path, diag=False, web_port=8737, opentrack=False, joystick=Fals
         if not diag:
             log.warning("Mouse mode is not available on Windows yet: running as --diag")
             diag = True
-    ptr = NullPointer() if diag else Pointer()
+    ptr = NullPointer() if diag or head_only else Pointer()
     ctl = Controller(cfg, ptr, diag=diag, cfg_path=cfg_path)
+    ctl.head_only = head_only
     try:                       # gestes tête / mâchoire : module optionnel, ne doit jamais bloquer la souris
         import gestures
         ctl.gestures = gestures.GestureEngine(
@@ -1913,7 +1920,7 @@ def run(cfg, cfg_path, diag=False, web_port=8737, opentrack=False, joystick=Fals
     except Exception as e:  # noqa: BLE001
         log.warning("Head-tracker headsets unavailable: %s", e)
     ctl.opentrack_forced = opentrack
-    ctl.joystick_forced = joystick
+    ctl.joystick_forced = joystick or head_only
     ctl.sync_opentrack()
     ctl.sync_spatial()
     web = None
@@ -1925,7 +1932,8 @@ def run(cfg, cfg_path, diag=False, web_port=8737, opentrack=False, joystick=Fals
             log.info("Interface : http://127.0.0.1:%d", web_port)
         except Exception as e:  # l'interface ne doit jamais empêcher la souris de marcher
             log.warning("Interface web indisponible : %s", e)
-    stem_on = cfg["stem"]["enabled"] and not diag
+    stem_on = cfg["stem"]["enabled"] and not diag and not head_only
+    bad_packets = 0
     backoff = 2
     last_recovery = [-1e9]
     warned_case = False
@@ -1980,9 +1988,16 @@ def run(cfg, cfg_path, diag=False, web_port=8737, opentrack=False, joystick=Fals
                         pkt = aap.sock.recv(8192)
                         if not pkt:
                             raise OSError("canal fermé")
-                        if web:
-                            web.feed_packet(pkt)
-                        ctl.on_packet(pkt, aap)
+                        try:
+                            if web:
+                                web.feed_packet(pkt)
+                            ctl.on_packet(pkt, aap)
+                        except OSError:
+                            raise                    # link lost: reconnect below
+                        except Exception as e:  # noqa: BLE001  (a malformed packet must not stop tracking)
+                            bad_packets += 1
+                            if bad_packets <= 5 or bad_packets % 1000 == 0:
+                                log.warning("Packet ignored (%d so far): %r", bad_packets, e)
                     if web:
                         web.process_queue()
                     if ctrl in r:
@@ -2446,6 +2461,8 @@ def main():
     ap.add_argument("--opentrack", action="store_true", help="envoie le suivi de tête à OpenTrack (UDP) pour la session")
     ap.add_argument("--sim-joystick", action="store_true",
                     help="crée une manette virtuelle dont les axes sont l'orientation de la tête (session)")
+    ap.add_argument("--head-tracking", action="store_true",
+                    help="head tracking only: virtual joystick, no mouse device, stem presses keep their normal role")
     args = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
@@ -2466,7 +2483,7 @@ def main():
         calibrate(cfg, args.config)
         return
     run(cfg, args.config, diag=args.diag, web_port=None if args.no_web else args.port, opentrack=args.opentrack,
-        joystick=args.sim_joystick)
+        joystick=args.sim_joystick, head_only=args.head_tracking)
 
 
 if __name__ == "__main__":

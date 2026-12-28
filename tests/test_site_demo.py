@@ -18,10 +18,9 @@ class TestSiteDemo(unittest.TestCase):
         self.assertIn('"three": "./vendor/three.module.min.js"', html)
         self.assertNotIn('fetch("/api/', html)
 
-    def test_site_origin_limited_to_pose_and_recenter(self):
+    def test_website_has_no_access(self):
         import mousepods_web as w
-        self.assertEqual(w.SITE_ORIGINS, ("https://starman-tech.github.io",))
-        self.assertEqual(set(w.SITE_PATHS), {"/api/pose", "/api/i18n", "/api/cmd"})
+        self.assertFalse(hasattr(w, "SITE_ORIGINS"))
 
 
 
